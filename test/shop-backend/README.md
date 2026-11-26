@@ -44,6 +44,18 @@ CREATE TABLE IF NOT EXISTS products (
   id INT UNSIGNED NOT NULL AUTO_INCREMENT,
   name VARCHAR(150) NOT NULL,
   price DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  image_file_id CHAR(36) NULL,
+  image_url TEXT NULL,
   PRIMARY KEY (id)
 );
 ```
+
+The sample shop backend accepts a product image at `POST /products/:id/image`
+as multipart form data in the `image` field. It uploads the bytes to the DBMS,
+then stores the returned file ID and URL on that product. Delete it with
+`DELETE /products/:id/image`. Product image URLs are public; keep the DBMS API
+key on the shop backend and never send it to the browser.
+
+If the `products` table already exists without the two image columns, run
+`migrations/001_add_product_image_columns.sql` against the shop's database
+before deploying its updated backend.

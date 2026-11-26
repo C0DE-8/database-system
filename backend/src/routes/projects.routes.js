@@ -1,4 +1,4 @@
-function createProjectRouter(projectStore, connectionManager, activityLog) {
+function createProjectRouter(projectStore, connectionManager, activityLog, imageStore) {
   const router = require("express").Router();
 
   router.get("/", async (req, res) => {
@@ -43,9 +43,16 @@ function createProjectRouter(projectStore, connectionManager, activityLog) {
 
   router.delete("/:siteId", async (req, res) => {
     try {
+      const existingProject = await projectStore.getRaw(req.params.siteId);
+      if (!existingProject) return res.status(404).json({ error: "Project not found" });
+
       const deleted = await projectStore.delete(req.params.siteId);
       if (!deleted) return res.status(404).json({ error: "Project not found" });
       await connectionManager.close(req.params.siteId);
+      await imageStore.deleteProjectDirectory({
+        id: existingProject.id,
+        siteId: existingProject.site_id
+      });
       await activityLog.add("project", `Project deleted: ${req.params.siteId}`, { siteId: req.params.siteId });
       return res.status(204).end();
     } catch (error) {

@@ -139,6 +139,42 @@ function connectProject(siteId, options = {}) {
     }
   }
 
+  async function imageRequest(route, { method = "GET", body, multipart = false } = {}) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const headers = {
+        "x-site-id": resolvedSiteId,
+        "x-api-key": apiKey,
+      };
+      if (!multipart) headers["Content-Type"] = "application/json";
+
+      const response = await fetch(`${dbmsUrl}${route}`, {
+        method,
+        headers,
+        body: multipart ? body : body ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
+      });
+      const payload = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          payload.error || payload.message || `DBMS request failed with ${response.status}`
+        );
+      }
+
+      return payload;
+    } catch (error) {
+      if (error.name === "AbortError") {
+        throw new Error(`DBMS request timed out after ${timeoutMs}ms`);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   return {
     siteId: resolvedSiteId,
     dbmsUrl,
@@ -198,11 +234,42 @@ function connectProject(siteId, options = {}) {
 
       pools.delete(poolKey);
     },
+
+    async uploadImage(data, { filename = "image", contentType = "application/octet-stream" } = {}) {
+      if (!(Buffer.isBuffer(data) || data instanceof Uint8Array)) {
+        throw new TypeError("Image data must be a Buffer or Uint8Array");
+      }
+      if (typeof FormData === "undefined" || typeof Blob === "undefined") {
+        throw new Error("FormData and Blob are required. Use Node.js 18+.");
+      }
+
+      const form = new FormData();
+      form.append("image", new Blob([data], { type: contentType }), filename);
+      const payload = await imageRequest("/gateway/files", {
+        method: "POST",
+        body: form,
+        multipart: true,
+      });
+      return payload.file;
+    },
+
+    async listImages({ limit = 100 } = {}) {
+      const payload = await imageRequest(
+        `/gateway/files?limit=${encodeURIComponent(limit)}`
+      );
+      return payload.files || [];
+    },
+
+    async deleteImage(id) {
+      return imageRequest(`/gateway/files/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    },
   };
 }
 
 function normalizeUrl(url) {
-  return String(url || "").replace(/\/$/, "");
+  return String(url || "").replace(/\/+$/, "").replace(/\/api$/i, "");
 }
 
 function isReconnectError(error) {

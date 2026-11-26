@@ -16,6 +16,7 @@ const { createMonitorRouter } = require("./src/routes/monitor.routes");
 const { ProjectStore } = require("./src/services/projectStore");
 const { ConnectionManager } = require("./src/services/connectionManager");
 const { ActivityLog } = require("./src/services/activityLog");
+const { ImageStore } = require("./src/services/imageStore");
 const { testDbConnection, closeDbConnection } = require("./src/config/db");
 
 const app = express();
@@ -33,6 +34,7 @@ const io = new Server(server, {
 
 const projectStore = new ProjectStore();
 const activityLog = new ActivityLog(io);
+const imageStore = new ImageStore();
 const connectionManager = new ConnectionManager(
   projectStore,
   activityLog,
@@ -71,7 +73,7 @@ app.use("/api/auth", createAuthRouter());
 app.use(
   "/api/projects",
   authenticateAdmin,
-  createProjectRouter(projectStore, connectionManager, activityLog)
+  createProjectRouter(projectStore, connectionManager, activityLog, imageStore)
 );
 
 app.use(
@@ -82,7 +84,7 @@ app.use(
 
 app.use(
   "/gateway",
-  createGatewayRouter(projectStore, connectionManager, activityLog)
+  createGatewayRouter(projectStore, connectionManager, activityLog, imageStore)
 );
 
 app.get("/", (req, res) => {

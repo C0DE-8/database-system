@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const path = require("path");
 
 const requiredSecret = (name, fallback) => {
   const value = process.env[name] || fallback;
@@ -28,6 +29,14 @@ const config = {
   adminEmail: process.env.ADMIN_EMAIL || "admin@example.com",
   adminPassword: process.env.ADMIN_PASSWORD || "change-me-now",
   corsOrigins,
+  uploadsDirectory: path.resolve(
+    __dirname,
+    "..",
+    "..",
+    process.env.UPLOADS_DIR || "uploads"
+  ),
+  publicUrl: (process.env.DBMS_PUBLIC_URL || "").replace(/\/$/, ""),
+  maxImageUploadBytes: Number(process.env.MAX_IMAGE_UPLOAD_BYTES || 5 * 1024 * 1024),
   metadataDb: {
     host: process.env.DBMS_DB_HOST || "localhost",
     port: Number(process.env.DBMS_DB_PORT || 3306),

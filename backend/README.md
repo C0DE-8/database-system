@@ -50,6 +50,51 @@ GET /health/db
 
 The backend initializes this schema at startup and stores projects, encrypted credentials, API key hashes, admins, logs, connection events, and query activity in MySQL.
 
+## Project image uploads
+
+The gateway accepts project-key-authenticated image uploads and stores files in
+`backend/uploads/<site-id>-<project-id>/` by default. Change `UPLOADS_DIR` to
+choose another local directory. That directory must be on persistent storage;
+ephemeral serverless filesystems will lose images after a restart or deploy.
+
+Set `DBMS_PUBLIC_URL` to the public origin of the gateway (for example
+`https://api.example.com`) so returned image URLs are absolute. If it is unset,
+the gateway returns a URL path that consuming apps can resolve against
+`DBMS_URL`.
+
+The API accepts JPEG, PNG, WebP, or GIF files up to 5 MiB by default. The
+`MAX_IMAGE_UPLOAD_BYTES` setting changes the limit.
+
+- `POST /gateway/files` — multipart field `image`; requires `x-site-id` and
+  `x-api-key`.
+- `GET /gateway/files?limit=100` — list the authenticated project's images.
+- `DELETE /gateway/files/:fileId` — delete an image belonging to that project.
+- `GET /gateway/files/:fileId` — public image delivery URL. The random file ID
+  acts as a read capability; keep it private if the image should not be public.
+
+The shop example shows the consuming-backend flow. In a Node.js server:
+
+```js
+const fs = require("node:fs/promises");
+
+const image = await db.uploadImage(await fs.readFile(filePath), {
+  filename: "product.png",
+  contentType: "image/png"
+});
+
+await db.query("UPDATE products SET image_file_id = ?, image_url = ? WHERE id = ?", [
+  image.id,
+  new URL(image.url, process.env.DBMS_URL).toString(),
+  productId
+]);
+
+await db.deleteImage(image.id);
+```
+
+The shop's database stores the returned ID/URL on its product record; image
+bytes stay in gateway storage. Do not expose the project's API key to browser
+code.
+
 ## Project Connector
 
 Each consuming app only needs `SITE_ID`, `API_KEY`, and `DBMS_URL`.
@@ -80,6 +125,10 @@ const rows = await db.query("SELECT * FROM users WHERE id = ?", [userId]);
 - `GET /api/monitor/logs`
 - `POST /gateway/query`
 - `GET /gateway/status`
+- `POST /gateway/files`
+- `GET /gateway/files`
+- `GET /gateway/files/:fileId`
+- `DELETE /gateway/files/:fileId`
 
 Gateway requests require:
 
@@ -94,7 +143,12 @@ The DBMS metadata schema is in:
 migrations/001_create_dbms_gateway.sql
 ```
 
-It contains tables for admins, projects, API keys, connection events, query activity, and gateway logs.
+The image metadata table is added by
+`migrations/002_create_project_files.sql`. To apply it to a live metadata
+database, select the database configured by `DBMS_DB_NAME` in your SQL client
+and execute that file. Alternatively, run `npm run migrate` from `backend/`.
+The migration does not copy image files; deploy the backend with persistent
+storage mounted at `UPLOADS_DIR` before accepting uploads.
 
 ## Notes
 

@@ -20,6 +20,9 @@ async function ensureMetadataSchema() {
     await connection.query(sql);
     await ensureEncryptedCredentialsColumn(connection);
     await ensureEncryptedApiKeyColumn(connection);
+    const filesMigrationPath = path.join(__dirname, "..", "..", "migrations", "002_create_project_files.sql");
+    const filesMigration = fs.readFileSync(filesMigrationPath, "utf8");
+    await connection.query(filesMigration);
   } finally {
     await connection.end();
   }

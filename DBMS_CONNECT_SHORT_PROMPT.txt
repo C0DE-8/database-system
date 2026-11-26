@@ -24,6 +24,11 @@ The connector must expose:
 - `db.query(sql, params)` -> POST `${DBMS_URL}/gateway/query` with `{ sql, params }`, return `payload.rows || []`.
 - `db.execute(sql, params)` -> same as query.
 - `db.status()` -> GET `${DBMS_URL}/gateway/status`.
+- `db.uploadImage(buffer, { filename, contentType })` -> multipart upload to `/gateway/files`, return the file ID and URL.
+- `db.listImages()` -> list this project's uploaded images.
+- `db.deleteImage(fileId)` -> delete this project's uploaded image.
+
+For app image uploads, receive the browser's multipart file on the consuming Node.js backend (Multer memory storage is suitable), then call `db.uploadImage(req.file.buffer, { filename: req.file.originalname, contentType: req.file.mimetype })`. Store the returned file ID and URL on the app's product record. Keep the DBMS API key on the server; image URLs are public and can be displayed directly by the browser.
 
 Every gateway request must send:
 - `Content-Type: application/json`
