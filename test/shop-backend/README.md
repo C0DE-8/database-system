@@ -56,6 +56,10 @@ then stores the returned file ID and URL on that product. Delete it with
 `DELETE /products/:id/image`. Product image URLs are public; keep the DBMS API
 key on the shop backend and never send it to the browser.
 
+The image-delete route uses a Gateway transaction for the product lookup and
+the update that clears its image reference. It commits before deleting the
+image file through the Gateway's separate file API.
+
 If the `products` table already exists without the two image columns, run
 `migrations/001_add_product_image_columns.sql` against the shop's database
 before deploying its updated backend.

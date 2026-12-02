@@ -85,6 +85,69 @@ function connectProject(siteId, options = {}) {
       return payload.rows || [];
     },
 
+    async beginTransaction() {
+      const payload = await gatewayRequest("/gateway/transactions", {});
+      if (!payload.transactionId) {
+        throw new Error("DBMS did not return a transaction ID");
+      }
+
+      const transactionId = payload.transactionId;
+      let state = "active";
+      let queue = Promise.resolve();
+      const transactionPath = `/gateway/transactions/${encodeURIComponent(transactionId)}`;
+
+      function enqueue(operation) {
+        const result = queue.then(() => {
+          if (state === "closed") throw new Error("Transaction is no longer active");
+          return operation();
+        });
+        queue = result.catch(() => {});
+        return result;
+      }
+
+      return {
+        transactionId,
+
+        async query(sql, params = []) {
+          if (state !== "active") throw new Error("Transaction is no longer active");
+          return enqueue(async () => {
+            try {
+              const result = await gatewayRequest(`${transactionPath}/query`, { sql, params });
+              return result.rows || [];
+            } catch (error) {
+              state = "closed";
+              throw error;
+            }
+          });
+        },
+
+        async commit() {
+          if (state !== "active") throw new Error("Transaction is no longer active");
+          state = "closing";
+          return enqueue(async () => {
+            try {
+              return await gatewayRequest(`${transactionPath}/commit`, {});
+            } finally {
+              state = "closed";
+            }
+          });
+        },
+
+        async rollback() {
+          if (state === "closed") return;
+          if (state !== "active") throw new Error("Transaction is already finishing");
+          state = "closing";
+          return enqueue(async () => {
+            try {
+              return await gatewayRequest(`${transactionPath}/rollback`, {});
+            } finally {
+              state = "closed";
+            }
+          });
+        }
+      };
+    },
+
     async execute(sql, params = []) {
       return this.query(sql, params);
     },

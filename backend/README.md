@@ -124,6 +124,10 @@ const rows = await db.query("SELECT * FROM users WHERE id = ?", [userId]);
 - `GET /api/monitor/status`
 - `GET /api/monitor/logs`
 - `POST /gateway/query`
+- `POST /gateway/transactions`
+- `POST /gateway/transactions/:id/query`
+- `POST /gateway/transactions/:id/commit`
+- `POST /gateway/transactions/:id/rollback`
 - `GET /gateway/status`
 - `POST /gateway/files`
 - `GET /gateway/files`
@@ -134,6 +138,15 @@ Gateway requests require:
 
 - `x-site-id`
 - `x-api-key`
+
+Transactions hold one database connection on the Gateway for the entire
+transaction. The Gateway automatically rolls them back after five minutes of
+inactivity, when the requesting client disconnects during an operation, or
+when a transaction query fails. Use `db.beginTransaction()` from the Node
+client for the corresponding `query()`, `commit()`, and `rollback()` methods.
+Transaction sessions are process-local, so all requests in a transaction must
+reach the same Gateway instance; configure session affinity when running
+multiple Gateway instances.
 
 ## Migrations
 

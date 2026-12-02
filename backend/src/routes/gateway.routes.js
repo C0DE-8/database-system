@@ -100,6 +100,101 @@ function createGatewayRouter(projectStore, connectionManager, activityLog, image
     }
   });
 
+  router.post("/transactions", async (req, res) => {
+    const disconnect = watchTransactionConnection(req, res, (id) =>
+      connectionManager.rollbackTransaction(req.siteId, id)
+    );
+    try {
+      const transactionId = await connectionManager.beginTransaction(req.siteId);
+      disconnect.setTransactionId(transactionId);
+      if (disconnect.isDisconnected()) {
+        disconnect.stop();
+        return;
+      }
+      return res.status(201).json({ transactionId });
+    } catch (error) {
+      if (res.destroyed) return;
+      return res.status(error.status || 500).json({ error: error.message });
+    }
+  });
+
+  router.post("/transactions/:id/query", async (req, res) => {
+    const disconnect = watchTransactionConnection(req, res, (id) =>
+      connectionManager.rollbackTransaction(req.siteId, id)
+    );
+    disconnect.setTransactionId(req.params.id);
+    if (disconnect.isDisconnected()) {
+      disconnect.stop();
+      return;
+    }
+
+    const { sql, params = [] } = req.body;
+    if (
+      !isUuid(req.params.id) ||
+      typeof sql !== "string" ||
+      !sql.trim() ||
+      !isSqlParams(params)
+    ) {
+      await connectionManager.rollbackTransaction(req.siteId, req.params.id).catch((error) => {
+        if (error.status !== 404 && error.status !== 409) {
+          console.error(`Failed to roll back invalid transaction request: ${error.message}`);
+        }
+      });
+      disconnect.stop();
+      if (res.destroyed) return;
+      return res.status(400).json({ error: "A transaction ID, sql, and valid params are required" });
+    }
+
+    try {
+      const rows = await connectionManager.queryTransaction(req.siteId, req.params.id, sql, params);
+      if (disconnect.isDisconnected()) return;
+      return res.json({ rows });
+    } catch (error) {
+      if (res.destroyed) return;
+      return res.status(error.status || 500).json({ error: error.message });
+    }
+  });
+
+  router.post("/transactions/:id/commit", async (req, res) => {
+    const disconnect = watchTransactionConnection(req, res, (id) =>
+      connectionManager.rollbackTransaction(req.siteId, id)
+    );
+    disconnect.setTransactionId(req.params.id);
+    if (disconnect.isDisconnected()) {
+      disconnect.stop();
+      return;
+    }
+
+    try {
+      await connectionManager.commitTransaction(req.siteId, req.params.id);
+      if (disconnect.isDisconnected()) return;
+      return res.json({ ok: true });
+    } catch (error) {
+      if (res.destroyed) return;
+      return res.status(error.status || 500).json({ error: error.message });
+    }
+  });
+
+  router.post("/transactions/:id/rollback", async (req, res) => {
+    const disconnect = watchTransactionConnection(req, res, (id) =>
+      connectionManager.rollbackTransaction(req.siteId, id)
+    );
+    disconnect.setTransactionId(req.params.id);
+    if (disconnect.isDisconnected()) {
+      disconnect.stop();
+      return;
+    }
+
+    try {
+      await connectionManager.rollbackTransaction(req.siteId, req.params.id);
+      if (disconnect.isDisconnected()) return;
+      return res.json({ ok: true });
+    } catch (error) {
+      if (res.destroyed) return;
+      return res.status(error.status || 500).json({ error: error.message });
+    }
+  });
+
   router.post("/files", (req, res, next) => {
     upload.single("image")(req, res, (error) => {
       if (!error) return next();
@@ -171,6 +266,53 @@ function imageUrl(id) {
 
 function isUuid(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function isSqlParams(value) {
+  return Array.isArray(value) || (
+    value !== null &&
+    typeof value === "object" &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
+function watchTransactionConnection(req, res, rollback) {
+  let transactionId = null;
+  let disconnected = req.aborted || res.destroyed;
+  const stop = () => {
+    res.off("close", onClose);
+    res.off("finish", stop);
+    req.off("aborted", onClose);
+  };
+
+  const rollbackOnDisconnect = () => {
+    if (res.writableFinished) return;
+    disconnected = true;
+    if (!transactionId) return;
+    rollback(transactionId).catch((error) => {
+      if (error.status !== 404 && error.status !== 409) {
+        console.error(`Failed to roll back disconnected transaction ${transactionId}: ${error.message}`);
+      }
+    });
+  };
+  const onClose = () => {
+    rollbackOnDisconnect();
+    stop();
+  };
+  res.once("close", onClose);
+  res.once("finish", stop);
+  req.once("aborted", onClose);
+
+  return {
+    setTransactionId(id) {
+      transactionId = id;
+      if (disconnected) rollbackOnDisconnect();
+    },
+    isDisconnected() {
+      return disconnected;
+    },
+    stop
+  };
 }
 
 module.exports = { createGatewayRouter };

@@ -113,19 +113,38 @@ app.post("/products/:id/image", upload.single("image"), async (req, res) => {
 });
 
 app.delete("/products/:id/image", async (req, res) => {
+  let transaction;
   try {
-    const products = await db.query("SELECT id, image_file_id FROM products WHERE id = ?", [req.params.id]);
-    if (!products.length) return res.status(404).json({ error: "Product not found" });
-    if (!products[0].image_file_id) return res.status(404).json({ error: "Product has no image" });
+    transaction = await db.beginTransaction();
+    const products = await transaction.query(
+      "SELECT id, image_file_id FROM products WHERE id = ?",
+      [req.params.id]
+    );
+    if (!products.length) {
+      await transaction.rollback();
+      return res.status(404).json({ error: "Product not found" });
+    }
+    if (!products[0].image_file_id) {
+      await transaction.rollback();
+      return res.status(404).json({ error: "Product has no image" });
+    }
 
     const fileId = products[0].image_file_id;
-    await db.query(
+    const updateResult = await transaction.query(
       "UPDATE products SET image_file_id = NULL, image_url = NULL WHERE id = ?",
       [req.params.id]
     );
+    if (!updateResult.affectedRows) {
+      await transaction.rollback();
+      return res.status(404).json({ error: "Product not found" });
+    }
+    await transaction.commit();
     await db.deleteImage(fileId);
     return res.json({ ok: true });
   } catch (error) {
+    await transaction?.rollback().catch((rollbackError) => {
+      console.error(`Failed to roll back product image deletion: ${rollbackError.message}`);
+    });
     return res.status(500).json({ error: error.message });
   }
 });

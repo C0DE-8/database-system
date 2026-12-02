@@ -1,4 +1,5 @@
 const mysql = require("mysql2/promise");
+const crypto = require("crypto");
 const { metadataPool } = require("../config/db");
 
 class ConnectionManager {
@@ -8,6 +9,8 @@ class ConnectionManager {
     this.io = io;
     this.pools = new Map();
     this.stats = new Map();
+    this.transactions = new Map();
+    this.transactionIdleTimeoutMs = 5 * 60 * 1000;
   }
 
   async getPool(siteId) {
@@ -85,6 +88,139 @@ class ConnectionManager {
     }
   }
 
+  async beginTransaction(siteId) {
+    const pool = await this.getPool(siteId);
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const id = crypto.randomUUID();
+      const transaction = {
+        id,
+        siteId,
+        connection,
+        queue: Promise.resolve(),
+        state: "active",
+        closed: false,
+        failed: false,
+        pendingQueries: 0,
+        timeout: null
+      };
+      this.transactions.set(id, transaction);
+      this.refreshTransactionTimeout(transaction);
+      return id;
+    } catch (error) {
+      await connection.rollback().catch((rollbackError) => {
+        console.error(`Failed to clean up an unregistered transaction: ${rollbackError.message}`);
+      });
+      connection.release();
+      throw error;
+    }
+  }
+
+  async queryTransaction(siteId, id, sql, params = []) {
+    const transaction = this.getTransaction(siteId, id);
+    transaction.pendingQueries += 1;
+    this.refreshTransactionTimeout(transaction);
+
+    const startedAt = Date.now();
+    const stats = this.ensureStats(siteId);
+    stats.activeQueries += 1;
+    stats.totalQueries += 1;
+
+    try {
+      const [rows] = await this.enqueueTransactionOperation(transaction, async () => {
+        if (transaction.closed || transaction.failed) {
+          throw transactionError("Transaction is no longer active", 409);
+        }
+
+        try {
+          await this.broadcast();
+          const result = await transaction.connection.execute(sql, params);
+          stats.status = "online";
+          stats.lastError = null;
+          await this.recordQueryActivity(siteId, sql, Date.now() - startedAt, "success", null);
+          await this.activityLog.add("query", `Query executed for ${siteId}`, {
+            siteId,
+            durationMs: Date.now() - startedAt,
+            sql: redactSql(sql)
+          });
+          return result;
+        } catch (error) {
+          transaction.failed = true;
+          transaction.state = "closing";
+          this.clearTransactionTimeout(transaction);
+          await this.finishTransaction(transaction, "rollback").catch((rollbackError) => {
+            console.error(`Failed to roll back transaction ${id}: ${rollbackError.message}`);
+          });
+          throw error;
+        }
+      });
+      return rows;
+    } catch (error) {
+      stats.status = "offline";
+      stats.failedQueries += 1;
+      stats.lastError = error.message;
+      if (!transaction.closed && !transaction.failed) {
+        transaction.failed = true;
+        transaction.state = "closing";
+        this.clearTransactionTimeout(transaction);
+        await this.finishTransaction(transaction, "rollback").catch((rollbackError) => {
+          console.error(`Failed to roll back transaction ${id}: ${rollbackError.message}`);
+        });
+      }
+      await this.recordConnectionEvent(siteId, "error", error.message, { sql: redactSql(sql) });
+      await this.recordQueryActivity(siteId, sql, Date.now() - startedAt, "failed", error.message);
+      await this.activityLog.add("error", `Query failed for ${siteId}: ${error.message}`, {
+        siteId,
+        sql: redactSql(sql)
+      });
+      throw error;
+    } finally {
+      transaction.pendingQueries -= 1;
+      if (transaction.state === "active") this.refreshTransactionTimeout(transaction);
+      stats.activeQueries = Math.max(0, stats.activeQueries - 1);
+      await this.broadcast().catch((error) => {
+        console.error(`Failed to broadcast transaction query status: ${error.message}`);
+      });
+    }
+  }
+
+  async commitTransaction(siteId, id) {
+    const transaction = this.getTransaction(siteId, id);
+    transaction.state = "closing";
+    this.clearTransactionTimeout(transaction);
+
+    return this.enqueueTransactionOperation(transaction, async () => {
+      if (transaction.closed || transaction.failed) {
+        throw transactionError("Transaction is no longer active", 409);
+      }
+
+      try {
+        await transaction.connection.commit();
+      } catch (error) {
+        await this.finishTransaction(transaction, "rollback").catch((rollbackError) => {
+          console.error(`Failed to roll back transaction ${id}: ${rollbackError.message}`);
+        });
+        throw error;
+      }
+
+      this.releaseTransaction(transaction);
+      return true;
+    });
+  }
+
+  async rollbackTransaction(siteId, id) {
+    const transaction = this.getTransaction(siteId, id);
+    transaction.state = "closing";
+    this.clearTransactionTimeout(transaction);
+
+    return this.enqueueTransactionOperation(transaction, async () => {
+      if (transaction.closed) return false;
+      await this.finishTransaction(transaction, "rollback");
+      return true;
+    });
+  }
+
   async ping(siteId) {
     try {
       const pool = await this.getPool(siteId);
@@ -106,6 +242,7 @@ class ConnectionManager {
   }
 
   async reconnect(siteId) {
+    await this.rollbackTransactions(siteId);
     const pool = this.pools.get(siteId);
     if (pool) {
       this.pools.delete(siteId);
@@ -115,6 +252,7 @@ class ConnectionManager {
   }
 
   async close(siteId) {
+    await this.rollbackTransactions(siteId);
     const pool = this.pools.get(siteId);
     if (pool) {
       await pool.end();
@@ -127,6 +265,7 @@ class ConnectionManager {
   }
 
   async closeAll() {
+    await this.rollbackTransactions();
     await Promise.all([...this.pools.keys()].map((siteId) => this.close(siteId)));
   }
 
@@ -200,6 +339,90 @@ class ConnectionManager {
         console.error(`Failed to write query activity: ${error.message}`);
       });
   }
+
+  getTransaction(siteId, id) {
+    const transaction = this.transactions.get(id);
+    if (!transaction || transaction.siteId !== siteId) {
+      throw transactionError("Transaction not found", 404);
+    }
+    if (transaction.state !== "active") {
+      throw transactionError("Transaction is no longer active", 409);
+    }
+    return transaction;
+  }
+
+  enqueueTransactionOperation(transaction, operation) {
+    const result = transaction.queue.then(operation);
+    transaction.queue = result.catch(() => {});
+    return result;
+  }
+
+  refreshTransactionTimeout(transaction) {
+    this.clearTransactionTimeout(transaction);
+    transaction.timeout = setTimeout(() => {
+      if (transaction.state !== "active") return;
+      if (transaction.pendingQueries > 0) {
+        this.refreshTransactionTimeout(transaction);
+        return;
+      }
+      transaction.state = "closing";
+      this.enqueueTransactionOperation(transaction, () =>
+        this.finishTransaction(transaction, "rollback")
+      ).catch((error) => {
+        console.error(`Failed to expire transaction ${transaction.id}: ${error.message}`);
+      });
+    }, this.transactionIdleTimeoutMs);
+    transaction.timeout.unref?.();
+  }
+
+  clearTransactionTimeout(transaction) {
+    if (transaction.timeout) clearTimeout(transaction.timeout);
+    transaction.timeout = null;
+  }
+
+  async finishTransaction(transaction, action) {
+    if (transaction.closed) return;
+    try {
+      await transaction.connection[action]();
+    } finally {
+      this.releaseTransaction(transaction);
+    }
+  }
+
+  releaseTransaction(transaction) {
+    this.clearTransactionTimeout(transaction);
+    transaction.closed = true;
+    transaction.state = "closed";
+    if (this.transactions.get(transaction.id) === transaction) {
+      this.transactions.delete(transaction.id);
+    }
+    transaction.connection.release();
+  }
+
+  async rollbackTransactions(siteId) {
+    const transactions = [...this.transactions.values()].filter(
+      (transaction) => siteId === undefined || transaction.siteId === siteId
+    );
+    const results = await Promise.allSettled(
+      transactions.map((transaction) => {
+        if (transaction.state === "active") {
+          return this.rollbackTransaction(transaction.siteId, transaction.id);
+        }
+        return transaction.queue;
+      })
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        console.error(`Failed to roll back transaction: ${result.reason.message}`);
+      }
+    }
+  }
+}
+
+function transactionError(message, status) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
 }
 
 function redactSql(sql) {
