@@ -1,60 +1,21 @@
-Update this project to use my DBMS Gateway. Do not assume this project can see my original `test/shop-backend` folder.
+Connect this project to my DBMS Gateway.
 
-Goal:
-- Do not store MySQL host/user/password in this app.
-- Store real MySQL credentials only in the DBMS Gateway project.
-- This app should only use `SITE_ID`, full `API_KEY`, and `DBMS_URL`.
+First inspect the project: identify its framework, backend entry point, database code, routes, and tests. Then integrate the gateway in the existing style without changing current API behavior.
 
-Use this pattern:
-- Copy or install the `diamond-sql` connector.
-- If no package exists, create a small local `diamond-sql.js` connector that sends requests to the DBMS Gateway with headers `x-site-id` and `x-api-key`.
-- Create one shared db file:
+Requirements:
+- The DBMS Gateway owns the MySQL credentials. Remove direct MySQL connections from this app; route database work through one shared, server-side DBMS client.
+- Read `SITE_ID`, the full `API_KEY`, `DBMS_URL`, and optional `DBMS_TIMEOUT_MS` from environment variables. Never put the API key in frontend code, browser storage, or a committed file. If a required value is missing, tell me how to set it; do not invent credentials.
+- Send `x-site-id` and `x-api-key` on every gateway request. Follow the gateway's actual URL format and the repo's existing connector example; don't guess endpoint paths or assume the example project is available in this repository.
+- Preserve existing database query results and app response shapes. Use parameterized SQL.
+- Add or update a health endpoint that checks the gateway and reports failures clearly.
+- If this app uploads images, receive them on its backend, upload via the DBMS client's `uploadImage(buffer, { filename, contentType })`, and save the returned file ID and URL with the app record. Use `listImages()` / `deleteImage(fileId)` when needed. Image URLs are public; keep the API key private.
+- Update the app's environment example and setup documentation, and add or update focused tests.
 
-const { connectProject } = require("./diamond-sql");
+After implementation, run relevant tests and report what changed, required environment settings, and any setup or SQL migration the live app needs.
 
-const db = connectProject(process.env.SITE_ID, {
-  apiKey: process.env.API_KEY,
-  dbmsUrl: process.env.DBMS_URL,
-  timeoutMs: process.env.DBMS_TIMEOUT_MS || 15000
-});
-
-module.exports = db;
-
-The connector must expose:
-- `db.query(sql, params)` -> POST `${DBMS_URL}/gateway/query` with `{ sql, params }`, return `payload.rows || []`.
-- `db.execute(sql, params)` -> same as query.
-- `db.status()` -> GET `${DBMS_URL}/gateway/status`.
-- `db.uploadImage(buffer, { filename, contentType })` -> multipart upload to `/gateway/files`, return the file ID and URL.
-- `db.listImages()` -> list this project's uploaded images.
-- `db.deleteImage(fileId)` -> delete this project's uploaded image.
-
-For app image uploads, receive the browser's multipart file on the consuming Node.js backend (Multer memory storage is suitable), then call `db.uploadImage(req.file.buffer, { filename: req.file.originalname, contentType: req.file.mimetype })`. Store the returned file ID and URL on the app's product record. Keep the DBMS API key on the server; image URLs are public and can be displayed directly by the browser.
-
-Every gateway request must send:
-- `Content-Type: application/json`
-- `x-site-id: SITE_ID`
-- `x-api-key: API_KEY`
-
-Env needed:
-SITE_ID=your_project_site_id
-API_KEY=full_dbms_api_key_not_the_short_prefix
-DBMS_URL=https://api.dbms.copupbid.com/api
-DBMS_TIMEOUT_MS=15000
-
-Then replace direct MySQL pool/connection usage with:
-
-const db = require("./db");
-const rows = await db.query("SELECT * FROM table_name WHERE id = ?", [id]);
-
-Also add or update a health route:
-
-app.get("/health", async (req, res) => {
-  try {
-    const status = await db.status();
-    res.json({ ok: true, gateway: status });
-  } catch (error) {
-    res.status(503).json({ ok: false, error: error.message });
-  }
-});
-
-Before coding, inspect this app and find its current database connection file, routes, services, and models. Keep the same API behavior, only move database access through the DBMS Gateway.
+Project details (fill in if known):
+Project name:
+SITE_ID:
+DBMS_URL:
+App folder:
+Anything that must not change:
